@@ -1,0 +1,3 @@
+[submodule "blueprints/sunrise-alarm"]
+	path = blueprints/sunrise-alarm
+	url = git@github.com:laurentlbm/ha-sunrise-alarm.git
