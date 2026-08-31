@@ -4,11 +4,33 @@ blueprint:
 
     **Repeating Alert Notifications ideal for doors, windows, locks, etc**
 
-    🚀 Version 2026.06.05.30c
+    🚀 Version 2026.08.31
 
-    - ADDED: Resolution Trigger — a dedicated trigger that clears repeating alerts and sends a
-      one-time "resolved" notification with its own title, message, and up to 3 unique action buttons.
-      Ideal for "all windows closed", "door locked", "alarm disarmed" scenarios.
+    - FIXED: two leftover `rendered_title: !input notification_title` variables (one in the main
+      trigger path, one in the restart-persistence-restore path) were dead code — never referenced
+      anywhere — but still eagerly rendered `notification_title`, which can reference `time_since_trigger`.
+      That variable isn't computed until later in the action sequence, so the render threw an
+      UndefinedError. Because a failed key aborts the entire `variables:` step in HA, this also wiped
+      out `entity_area_name` and `friendly_name` computed earlier in the same step, causing them to
+      show as undefined further downstream too. Removed both dead lines.
+    - FIXED: `final_notification_title` and `resolution_notification_title` were pulled into the
+      blueprint's top-level `variables:` block, which renders unconditionally on every trigger —
+      including the internal `homeassistant, start` restart trigger, which has no `trigger.to_state`.
+      Any instance that left these two inputs on the raw default (which referenced
+      `trigger.to_state.state` directly, unguarded) threw a fatal UndefinedError on every trigger,
+      even with Final/Resolution Notification disabled. Removed both from the top-level variables
+      block (they're only used inside their own gated action steps) and swapped their defaults —
+      along with `notification_title`'s — to the safe built-ins (`{{ friendly_name }}`,
+      `{{ trigger_entity_state }}`).
+    - ADDED: Wake Screen for Android Notifications. Good for important messages
+    - ADDED: Variables for the triggering entity's Device Name and Area for use in titles, messages, and Notification ID.
+      Provides multiple options for notifications and for when you need to know where the trigger occured.
+    - ADDED: Cancelled Alert Notification options
+    - ADDED: Persistent UI Notification option to mirror every mobile notification
+    - ADDED: Auto-Clear toggle to turn on or off automatic notification clearing entirely.
+    - FIXED: Resolution Trigger branch no longer clears the notification when Resolution
+      Notification is enabled — it sends the Resolution Notification instead. Resolution
+      Notification always overrides Auto-Clear.
     - ADDED: Custom notification sound support for iOS and Android devices.
 
     Author: LTek
@@ -37,7 +59,9 @@ blueprint:
     - `{{ states('sensor.my_sensor') }}` — Current state of any entity
     - `{{ trigger_entity_state }}` — State of the triggering entity at the time of trigger (e.g. on, off, open)
     - `{{ time_since_trigger }}` — Time elapsed since trigger entity last changed (e.g. 4 min 32 sec ago), updates on each repeat
-    - `{{ friendly_name }}` - Friendly Name of the triggering entity or the user custom version
+    - `{{ friendly_name }}` - Friendly Name of the triggering entity
+    - `{{ device_name }}` — Name of the device the triggering entity belongs to (blank if entity has no device)
+    - `{{ entity_area_name }}` — Name of the area assigned to the triggering entity or its device (blank if unassigned)
     - `{{ trigger_entity_state }}` - Display the actual state that triggered the automation
     - `{{ trigger_fired_at | timestamp_custom('%I:%M %p') }}` — time the trigger occurred (e.g., 3:45 PM)
     - `{{ trigger_fired_at | timestamp_custom('%Y-%m-%d %H:%M:%S') }}` — full date and time
@@ -134,9 +158,9 @@ blueprint:
           selector:
             action: {}
 
-    # ── SECTION: Notification Settings ───────────────────────────────────────
+    # ── SECTION: Mobile Notifications ───────────────────────────────────────
     section_content:
-      name: "Notification Settings"
+      name: "Mobile Notifications"
       icon: mdi:message-text
       collapsed: true
       input:
@@ -174,7 +198,7 @@ blueprint:
         notification_title:
           name: "Notification Title"
           description: "Supports template variables. See descritpion above."
-          default: "{{ trigger.entity_id }} is {{ trigger.to_state.state }}"
+          default: "{{ friendly_name }} is {{ trigger_entity_state }}"
           selector:
             text:
               multiple: false
@@ -183,7 +207,7 @@ blueprint:
         notification_message:
           name: "Notification Message"
           description: "Supports template variables. See descritpion above."
-          default: "{{ now().strftime('%I:%M %p') }} - started {{ time_since_trigger }} ago"
+          default: "{{ now().strftime('%H:%M') }} - {{ 'started ' ~ time_since_trigger }}"
           selector:
             text:
               multiple: false
@@ -198,14 +222,48 @@ blueprint:
               multiple: false
               multiline: false
 
-    # ── SECTION: Auto-Clear ───────────────────────────────────────────────────
+    # ── SECTION: Notification Clearing ───────────────────────────────────────────────────
     section_clear:
-      name: "Auto-Clear"
+      name: "Notification Clearing"
       icon: mdi:bell-off
       collapsed: true
       input:
+        enable_auto_clear:
+          name: "Enable Auto-Clear"
+          description: >
+            Master switch for automatic notification clearing — covers both the Auto-Clear
+            Delay below and the automatic clear that happens when the Resolution Trigger
+            fires. Disable this if you want the notification to stay on the device until
+            manually dismissed or replaced.
+
+            ⚠️ Resolution Notification overrides Auto-Clear. If Send Resolution Notification
+            (in the Resolution Trigger & Notification section) is enabled, the Resolution
+            Notification is sent instead of clearing, regardless of this setting.
+
+            This does not affect the Trigger to Clear Notification below — that is a manual,
+            explicit clear and always runs when it fires.
+          default: true
+          selector:
+            boolean: {}
+        auto_clear_delay:
+          name: "Auto-Clear Delay"
+          description: >
+            After all repeats have completed (or after the first notification if repeats
+            are disabled), wait this duration then automatically clear the notification
+            on all devices. Set to 0 to disable — clearing will only happen via the
+            Trigger to Clear Notification above, or a companion automation sharing the same Notification ID.
+            Has no effect if Enable Auto-Clear above is off.
+
+            ⚠️ Resolution Notification overrides Auto-Clear.
+          default:
+            hours: 0
+            minutes: 0
+            seconds: 0
+          selector:
+            duration:
+              enable_day: false
         clear_trigger:
-          name: "Trigger to Clear Notification"
+          name: "Trigger to Force Notification Clearing"
           description: >
             When this trigger fires, the notification is immediately cleared on all devices
             using the Notification ID. Leave empty if you only want auto-clear by delay,
@@ -217,21 +275,6 @@ blueprint:
           default: []
           selector:
             trigger: {}
-
-        auto_clear_delay:
-          name: "Auto-Clear Delay"
-          description: >
-            After all repeats have completed (or after the first notification if repeats
-            are disabled), wait this duration then automatically clear the notification
-            on all devices. Set to 0 to disable — clearing will only happen via the
-            Trigger to Clear Notification above, or a companion automation sharing the same Notification ID.
-          default:
-            hours: 0
-            minutes: 0
-            seconds: 0
-          selector:
-            duration:
-              enable_day: false
 
     # ── SECTION: Repeat ───────────────────────────────────────────────────────
     section_repeat:
@@ -428,7 +471,7 @@ blueprint:
         final_notification_title:
           name: "Final Notification Title"
           description: "Supports the same template variables as the main notification title."
-          default: "Final Alert... {{ trigger.entity_id }} is {{ trigger.to_state.state }}"
+          default: "Final Alert... {{ friendly_name }} is {{ trigger_entity_state }}"
           selector:
             text:
               multiple: false
@@ -452,12 +495,70 @@ blueprint:
           selector:
             action: {}
 
+    # ── SECTION: Cancelled Alert Notification ───────────────────────────────
+    section_cancelled_notification:
+      name: "Cancelled Alert Notification"
+      icon: mdi:cancel
+      collapsed: true
+      input:
+        enable_cancelled_notification:
+          name: "Enable Cancelled Notification"
+          description: >
+            When the Cancel button is pressed (on the first notification, a repeat, or
+            the final notification), send one notification confirming the alert was
+            cancelled — so the user knows it took effect. Sent to the same devices and
+            replaces the original notification (same Notification ID) rather than
+            stacking a second one.
+          default: true
+          selector:
+            boolean: {}
+
+        cancelled_notification_title:
+          name: "Cancelled Notification Title"
+          description: "Supports the same template variables as the main notification title."
+          default: "🚫 Alert Cancelled"
+          selector:
+            text:
+              multiple: false
+              multiline: false
+
+        cancelled_notification_message:
+          name: "Cancelled Notification Message"
+          description: "Supports the same template variables as the main notification message."
+          default: "You cancelled the {{ friendly_name }} alert at {{ now().strftime('%I:%M %p') }}"
+          selector:
+            text:
+              multiple: false
+              multiline: false
+
+        custom_action_cancelled_notification:
+          name: "Custom Action - On Cancelled Notification"
+          description: >
+            Actions run when the cancelled notification is sent.
+            Only fires when Cancelled Notification is enabled and the Cancel button is pressed.
+          default: []
+          selector:
+            action: {}
+
     # ── SECTION: Resolution Trigger ──────────────────────────────────────────
     section_resolution:
       name: "Resolution Trigger & Notification"
       icon: mdi:check-circle-outline
       collapsed: true
       input:
+        enable_resolution_notification:
+          name: "Enable Resolution Notification"
+          description: >
+            When enabled, a single notification is sent after the alert is cleared.
+            Uses the title, message, and buttons configured below.
+
+            ⚠️ Resolution Notification overrides Auto-Clear. When this is enabled, the
+            Resolution Trigger sends this notification instead of clearing the existing
+            one (even if Enable Auto-Clear is on).
+          default: false
+          selector:
+            boolean: {}
+            
         resolution_trigger:
           name: "Resolution Trigger"
           description: >
@@ -485,7 +586,7 @@ blueprint:
         resolution_notification_title:
           name: "Resolution Notification Title"
           description: "Supports the same template variables as the main notification title."
-          default: "Alert Resolved... {{ trigger.entity_id }} is {{ trigger.to_state.state }}"
+          default: "Alert Resolved... {{ friendly_name }} is {{ trigger_entity_state }}"
           selector:
             text:
               multiple: false
@@ -510,7 +611,7 @@ blueprint:
               multiline: false
 
         resolution_notification_color:
-          name: "Resolution Notification Color (Android Only)"
+          name: "Resolution Notification Color"
           description: The color of the resolution notification.
           default: green
           selector:
@@ -527,23 +628,11 @@ blueprint:
               sort: false
 
         resolution_notification_icon:
-          name: "Resolution Notification Icon (Android Only)"
+          name: "Resolution Notification Icon"
           description: The icon shown on the resolved notification.
-          default: check-circle
+          default: mdi:check-circle
           selector:
-            select:
-              options:
-              - check-circle
-              - check-circle-outline
-              - home
-              - home-assistant
-              - lock
-              - shield-check
-              - window-closed
-              - door
-              custom_value: false
-              multiple: false
-              sort: false
+            icon:
 
         include_resolution_buttons:
           name: "Enable Resolution Action Buttons"
@@ -674,6 +763,28 @@ blueprint:
                 - input_text
               multiple: false
 
+    # ── SECTION: Persistent UI Notifications ────────────────────────────────────
+    section_webui:
+      name: "Persistent UI Notifications"
+      icon: mdi:monitor-eye
+      collapsed: true
+      input:
+        enable_webui_normal_notifications:
+          name: "Normal - mirror Mobile Notifications in the UI"
+          description: >
+            When enabled, every notification sent to a mobile device (first alert, repeats,
+            final notification, and resolution notification) is also created as a persistent
+            notification in the Home Assistant UI (Settings → Notifications), using the same
+            title and message. It updates in place on each repeat rather than stacking, and is
+            dismissed automatically whenever the mobile notification is cleared — via the
+            Trigger to Force Notification Clearing, the Resolution Trigger, or the Auto-Clear Delay.
+
+            Useful if you don't always carry your phone, or want alerts visible on a
+            wall-mounted dashboard / kiosk.
+          default: false
+          selector:
+            boolean: {}
+
     # ── SECTION: Android Options ──────────────────────────────────────────────
     section_android:
       name: "Android Options"
@@ -681,14 +792,14 @@ blueprint:
       collapsed: true
       input:
         notification_icon_warning:
-          name: "Notification Icon (Android Only)"
+          name: "Notification Icon"
           description: The icon shown in the alert notification.
           default: mdi:alert
           selector:
             icon:
 
         notification_color:
-          name: "Notification Color (Android Only)"
+          name: "Notification Color"
           description: The color of the notification.
           default: red
           selector:
@@ -705,7 +816,7 @@ blueprint:
               sort: false
 
         notification_persistent:
-          name: "Persistent Notification (Android Only)"
+          name: "Persistent Notification"
           description: >
             Notification cannot be closed manually — stays until auto-clear fires
             or a companion automation clears it. Works well combined with Repeat Alerts.
@@ -714,7 +825,7 @@ blueprint:
             boolean: {}
 
         android_sound:
-          name: "Custom Sound file (Android Only)"
+          name: "Custom Sound file"
           description: >
             The filename of the sound file imported into your Android device (e.g. 'custom_sound'). 
             Do NOT include the extension (like .mp3). Sound must be placed in your device's Notification folder before use.
@@ -724,13 +835,23 @@ blueprint:
             text: {}
 
         android_channel:
-          name: "Notification Channel (Android Only)"
+          name: "Notification Channel"
           description: >
             Required for custom sounds on Android. If you change your custom sound later, you MUST change this channel name 
             (e.g., 'alert_channel_v2') to force Android to create a new channel and bind the new sound to it.
           default: 'alert_channel'
           selector:
             text: {}
+
+        wake_screen_notification:
+          name: "Wake Screen for Notifications"
+          description: >
+            Note: May not work on all phones. 
+            Sends a command to wake the screen. Good for Important messages. Does not apply to
+            Persistent Web UI Notifications.
+          default: false
+          selector:
+            boolean: {}
 
     # ── SECTION: iOS Options ──────────────────────────────────────────────────
     section_ios:
@@ -739,7 +860,7 @@ blueprint:
       collapsed: true
       input:
         notification_interruption_level:
-          name: "Interruption Level (iOS Only)"
+          name: "Interruption Level"
           description: Controls the intrusiveness of the notification on iOS devices.
           default: active
           selector:
@@ -754,7 +875,7 @@ blueprint:
               sort: false
 
         ios_sound:
-          name: "Custom Sound file (iOS Only)"
+          name: "Custom Sound file"
           description: >
             The name of the sound file imported into Home Assistant Companion App on iOS 
             (e.g., 'custom_sound.wav'). It must be added to your mobile app config or pre-packaged.
@@ -771,6 +892,12 @@ trigger_variables:
 
 # ── Top-level variables (all declared at top level — cannot be nested) ────────
 variables:
+  alert_trigger_list: !input alert_trigger
+  clear_trigger_list: !input clear_trigger
+  resolution_trigger_list: !input resolution_trigger
+  alert_trigger_count: '{{ alert_trigger_list | count }}'
+  clear_trigger_count: '{{ clear_trigger_list | count }}'
+  resolution_trigger_count: '{{ resolution_trigger_list | count }}'
   custom_friendly_name: !input friendly_name
   notification_id_template: !input notification_id
   duration_issue_state: !input duration_issue_state
@@ -787,6 +914,7 @@ variables:
   notification_interruption_level: !input notification_interruption_level
   android_sound: !input android_sound
   android_channel: !input android_channel
+  wake_screen_notification: !input wake_screen_notification
   ios_sound: !input ios_sound
   include_action_buttons: !input include_action_buttons
   include_cancel_button: !input include_cancel_button
@@ -797,17 +925,18 @@ variables:
   action_button_timeout: !input action_button_timeout
   include_auto_actions: !input include_auto_actions
   enable_final_notification: !input enable_final_notification
-  final_notification_title: !input final_notification_title
   final_notification_message: !input final_notification_message
+  enable_cancelled_notification: !input enable_cancelled_notification
   custom_action_first_trigger: !input custom_action_first_trigger
   custom_action_issue_state: !input custom_action_issue_state
   custom_action_on_clear: !input custom_action_on_clear
+  enable_auto_clear: !input enable_auto_clear
   auto_clear_delay: !input auto_clear_delay
+  enable_webui_normal_notifications: !input enable_webui_normal_notifications
   include_persistence: !input include_persistence
   persistence_timer: !input persistence_timer
   persistence_text: !input persistence_text
   enable_resolution_notification: !input enable_resolution_notification
-  resolution_notification_title: !input resolution_notification_title
   resolution_notification_message: !input resolution_notification_message
   resolution_notification_click_url: !input resolution_notification_click_url
   resolution_notification_color: !input resolution_notification_color
@@ -867,17 +996,31 @@ action:
         {% else %}
           Alert
         {% endif %}
-      rendered_title: !input notification_title
+      device_name: >
+        {% if trigger.get('entity_id') and device_id(trigger.get('entity_id')) %}
+          {{ device_attr(device_id(trigger.get('entity_id')), 'name') | default('') }}
+        {% else %}
+        {% endif %}
+      entity_area_name: >
+        {% if trigger.get('entity_id') %}
+          {{ area_name(trigger.get('entity_id')) | default('') }}
+        {% else %}
+        {% endif %}
+      persist_entity_id: '{{ trigger.get("entity_id", "") }}'
+      webui_notification_id: '{{ "webui_" ~ (notification_id_template if notification_id_template != "" else context.id) }}'
 
   - condition: template
-    value_template: '{{ trigger.idx in ["0", "1", "2"] or trigger.platform == "homeassistant" }}'
+    value_template: >
+      {{ trigger.id == "ha_restart" or
+         (trigger.idx is defined and
+          trigger.idx | int(-1) < (alert_trigger_count + clear_trigger_count + resolution_trigger_count)) }}
 
   - choose:
 
       # ── HA RESTART RECOVERY ───────────────────────────────────────────────
       - conditions:
           - condition: template
-            value_template: '{{ trigger.platform == "homeassistant" }}'
+            value_template: '{{ trigger.id == "ha_restart" }}'
         sequence:
           - condition: template
             value_template: >
@@ -888,6 +1031,7 @@ action:
               _data: '{{ _raw | from_json if _raw not in ["", "{}"] else {} }}'
               trigger_fired_at: '{{ _data.get("fired_at", as_timestamp(now())) | float }}'
               repeat_count: '{{ _data.get("count", 0) | int }}'
+              persist_entity_id: '{{ _data.get("entity_id", "") }}'
               notify_services_list: >
                 {% set ns = namespace(services=[]) %}
                 {% for device_id in notify_device %}
@@ -908,10 +1052,21 @@ action:
               friendly_name: >
                 {% if custom_friendly_name != '' %}
                   {{ custom_friendly_name }}
+                {% elif persist_entity_id != '' %}
+                  {{ state_attr(persist_entity_id, 'friendly_name') | default(persist_entity_id) | default('Alert') }}
                 {% else %}
                   Alert
                 {% endif %}
-              rendered_title: !input notification_title
+              device_name: >
+                {% if persist_entity_id != '' and device_id(persist_entity_id) %}
+                  {{ device_attr(device_id(persist_entity_id), 'name') | default('') }}
+                {% else %}
+                {% endif %}
+              entity_area_name: >
+                {% if persist_entity_id != '' %}
+                  {{ area_name(persist_entity_id) | default('') }}
+                {% else %}
+                {% endif %}
               action_btn_1: '{{ "BTN1_" ~ context.id }}'
               action_btn_2: '{{ "BTN2_" ~ context.id }}'
               action_btn_3: '{{ "BTN3_" ~ context.id }}'
@@ -942,7 +1097,7 @@ action:
           - service: input_text.set_value
             entity_id: !input persistence_text
             data:
-              value: '{{ {"fired_at": trigger_fired_at, "count": repeat_count} | to_json }}'
+              value: '{{ {"fired_at": trigger_fired_at, "count": repeat_count, "entity_id": persist_entity_id} | to_json }}'
           - service: timer.start
             entity_id: !input persistence_timer
             data:
@@ -952,8 +1107,18 @@ action:
       # ── CLEAR TRIGGER FIRED ───────────────────────────────────────────────
       - conditions:
           - condition: template
-            value_template: '{{ trigger.idx == "1" }}'
+            value_template: >
+              {{ trigger.idx is defined and
+                 trigger.idx | int(-1) >= alert_trigger_count and
+                 trigger.idx | int(-1) < (alert_trigger_count + clear_trigger_count) }}
         sequence:
+          - if:
+              - condition: template
+                value_template: '{{ enable_webui_normal_notifications }}'
+            then:
+              - service: persistent_notification.dismiss
+                data:
+                  notification_id: '{{ webui_notification_id }}'
           - repeat:
               count: '{{ number_of_notify_services }}'
               sequence:
@@ -978,7 +1143,10 @@ action:
       # ── RESOLUTION TRIGGER FIRED ──────────────────────────────────────────
       - conditions:
           - condition: template
-            value_template: '{{ trigger.idx == "2" }}'
+            value_template: >
+              {{ trigger.idx is defined and
+                 trigger.idx | int(-1) >= (alert_trigger_count + clear_trigger_count) and
+                 trigger.idx | int(-1) < (alert_trigger_count + clear_trigger_count + resolution_trigger_count) }}
         sequence:
 
           # ── 1. STOP REPEATS: clear persistence helpers ─────────────────────
@@ -993,15 +1161,28 @@ action:
                 data:
                   value: '{}'
 
-          # ── 2. CLEAR existing notifications on all devices ─────────────────
-          - repeat:
-              count: '{{ number_of_notify_services }}'
-              sequence:
-                - service: '{{ notify_services_list[repeat.index-1] }}'
-                  data:
-                    message: clear_notification
+          # ── 2. CLEAR existing notifications on all devices ──────────────────
+          # Only clears if Auto-Clear is enabled AND Resolution Notification is NOT
+          # enabled — Resolution Notification overrides Auto-Clear and is sent instead.
+          - if:
+              - condition: template
+                value_template: '{{ enable_auto_clear and not enable_resolution_notification }}'
+            then:
+              - if:
+                  - condition: template
+                    value_template: '{{ enable_webui_normal_notifications }}'
+                then:
+                  - service: persistent_notification.dismiss
                     data:
-                      tag: '{{ notification_tag }}'
+                      notification_id: '{{ webui_notification_id }}'
+              - repeat:
+                  count: '{{ number_of_notify_services }}'
+                  sequence:
+                    - service: '{{ notify_services_list[repeat.index-1] }}'
+                      data:
+                        message: clear_notification
+                        data:
+                          tag: '{{ notification_tag }}'
 
           # ── 3. CUSTOM ACTION: on resolution ────────────────────────────────
           - choose: []
@@ -1034,6 +1215,27 @@ action:
                     {% else %}
                       {{ notification_click_url }}
                     {% endif %}
+                  time_since_trigger: >
+                    {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
+                    {% if diff < 1 %}
+                      just now
+                    {% else %}
+                      {% set h = diff // 3600 %}
+                      {% set m = (diff % 3600) // 60 %}
+                      {% set s = diff % 60 %}
+                      {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s{% endif %}
+                    {% endif %}
+                  webui_res_title: !input resolution_notification_title
+                  webui_res_message: !input resolution_notification_message
+              - if:
+                  - condition: template
+                    value_template: '{{ enable_webui_normal_notifications }}'
+                then:
+                  - service: persistent_notification.create
+                    data:
+                      notification_id: '{{ webui_notification_id }}'
+                      title: '{{ webui_res_title }}'
+                      message: '{{ webui_res_message }}'
               - parallel:
                   - repeat:
                       count: '{{ number_of_notify_services }}'
@@ -1047,12 +1249,19 @@ action:
                                 {% set h = diff // 3600 %}
                                 {% set m = (diff % 3600) // 60 %}
                                 {% set s = diff % 60 %}
-                                {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s{% endif %}
+                                {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %} ago
                               {% endif %}
                         - variables:
                             res_title: !input resolution_notification_title
                         - variables:
                             res_message: !input resolution_notification_message
+                        - if:
+                            - condition: template
+                              value_template: '{{ wake_screen_notification }}'
+                          then:
+                            - service: '{{ notify_services_list[repeat.index-1] }}'
+                              data:
+                                message: command_screen_on
                         - service: '{{ notify_services_list[repeat.index-1] }}'
                           data:
                             message: '{{ res_message }}'
@@ -1062,7 +1271,7 @@ action:
                               url: '{{ res_click_url }}'
                               tag: '{{ notification_tag }}'
                               color: '{{ resolution_notification_color }}'
-                              notification_icon: 'mdi:{{ resolution_notification_icon }}'
+                              notification_icon: '{{ resolution_notification_icon }}'
                               push:
                                 interruption-level: !input notification_interruption_level
                                 sound: >
@@ -1128,7 +1337,7 @@ action:
         - service: input_text.set_value
           entity_id: !input persistence_text
           data:
-            value: '{{ {"fired_at": trigger_fired_at, "count": 0} | to_json }}'
+            value: '{{ {"fired_at": trigger_fired_at, "count": 0, "entity_id": persist_entity_id} | to_json }}'
         - if:
             - condition: template
               value_template: >
@@ -1181,25 +1390,45 @@ action:
           {{ actions }}
 
     # ── FIRST NOTIFICATION ────────────────────────────────────────────────────
+    - variables:
+        time_since_trigger: >
+          {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
+          {% if diff < 1 %}
+            just now
+          {% else %}
+            {% set h = diff // 3600 %}
+            {% set m = (diff % 3600) // 60 %}
+            {% set s = diff % 60 %}
+            {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %}ago
+          {% endif %}
+    - variables:
+        webui_mirror_title: !input notification_title
+        webui_mirror_message: !input notification_message
+    - if:
+        - condition: template
+          value_template: '{{ enable_webui_normal_notifications }}'
+      then:
+        - service: persistent_notification.create
+          data:
+            notification_id: '{{ webui_notification_id }}'
+            title: >
+              {{ webui_mirror_title }}{% if show_repeat_count %} ({{ repeat_count + 1 }}){% endif %}
+            message: '{{ webui_mirror_message }}'
     - parallel:
         - repeat:
             count: '{{ number_of_notify_services }}'
             sequence:
               - variables:
-                  time_since_trigger: >
-                    {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
-                    {% if diff < 1 %}
-                      just now
-                    {% else %}
-                      {% set h = diff // 3600 %}
-                      {% set m = (diff % 3600) // 60 %}
-                      {% set s = diff % 60 %}
-                      {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %}ago
-                    {% endif %}
-              - variables:
                   current_message: !input notification_message
               - variables:
                   current_title: !input notification_title
+              - if:
+                  - condition: template
+                    value_template: '{{ wake_screen_notification }}'
+                then:
+                  - service: '{{ notify_services_list[repeat.index-1] }}'
+                    data:
+                      message: command_screen_on
               - service: '{{ notify_services_list[repeat.index-1] }}'
                 data:
                   message: '{{ current_message }}'
@@ -1299,6 +1528,42 @@ action:
                 - condition: template
                   value_template: '{{ wait.trigger is not none and wait.trigger.event.data.action == action_btn_stop }}'
               sequence:
+                - if:
+                    - condition: template
+                      value_template: '{{ enable_cancelled_notification }}'
+                  then:
+                    - variables:
+                        cancelled_title: !input cancelled_notification_title
+                        cancelled_message: !input cancelled_notification_message
+                    - if:
+                        - condition: template
+                          value_template: '{{ enable_webui_normal_notifications }}'
+                      then:
+                        - service: persistent_notification.create
+                          data:
+                            notification_id: '{{ webui_notification_id }}'
+                            title: '{{ cancelled_title }}'
+                            message: '{{ cancelled_message }}'
+                    - repeat:
+                        count: '{{ number_of_notify_services }}'
+                        sequence:
+                          - if:
+                              - condition: template
+                                value_template: '{{ wake_screen_notification }}'
+                            then:
+                              - service: '{{ notify_services_list[repeat.index-1] }}'
+                                data:
+                                  message: command_screen_on
+                          - service: '{{ notify_services_list[repeat.index-1] }}'
+                            data:
+                              title: '{{ cancelled_title }}'
+                              message: '{{ cancelled_message }}'
+                              data:
+                                tag: '{{ notification_tag }}'
+                                persistent: false
+                                sticky: false
+                    - choose: []
+                      default: !input custom_action_cancelled_notification
                 - stop: "Alert cancelled by user"
 
         # ── TIMEOUT → track it, fall through to repeat loop ──────────────────
@@ -1323,7 +1588,7 @@ action:
             - service: input_text.set_value
               entity_id: !input persistence_text
               data:
-                value: '{{ {"fired_at": trigger_fired_at, "count": repeat_count} | to_json }}'
+                value: '{{ {"fired_at": trigger_fired_at, "count": repeat_count, "entity_id": persist_entity_id} | to_json }}'
         - if:
             - condition: template
               value_template: '{{ actions_list | length == 0 }}'
@@ -1334,21 +1599,45 @@ action:
               - condition: template
                 value_template: '{{ repeat_notification and (max_repeat_count == 0 or repeat_count < max_repeat_count) }}'
             sequence:
+              - variables:
+                  time_since_trigger: >
+                    {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
+                    {% if diff < 1 %}
+                      just now
+                    {% else %}
+                      {% set h = diff // 3600 %}
+                      {% set m = (diff % 3600) // 60 %}
+                      {% set s = diff % 60 %}
+                      {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %}ago
+                    {% endif %}
+              - variables:
+                  webui_mirror_title: !input notification_title
+                  webui_mirror_message: !input notification_message
+              - if:
+                  - condition: template
+                    value_template: '{{ enable_webui_normal_notifications }}'
+                then:
+                  - service: persistent_notification.create
+                    data:
+                      notification_id: '{{ webui_notification_id }}'
+                      title: >
+                        {{ webui_mirror_title }}{% if show_repeat_count %} ({{ repeat_count + 1 }}){% endif %}
+                      message: '{{ webui_mirror_message }}'
               - parallel:
                   - repeat:
                       count: '{{ number_of_notify_services }}'
                       sequence:
                         - variables:
-                            time_since_trigger: >
-                              {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
-                              {% set h = diff // 3600 %}
-                              {% set m = (diff % 3600) // 60 %}
-                              {% set s = diff % 60 %}
-                              {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %}ago
-                        - variables:
                             current_message: !input notification_message
                         - variables:
                             current_title: !input notification_title
+                        - if:
+                            - condition: template
+                              value_template: '{{ wake_screen_notification }}'
+                          then:
+                            - service: '{{ notify_services_list[repeat.index-1] }}'
+                              data:
+                                message: command_screen_on
                         - service: '{{ notify_services_list[repeat.index-1] }}'
                           data:
                             message: '{{ current_message }}'
@@ -1422,6 +1711,42 @@ action:
                           - condition: template
                             value_template: '{{ wait.trigger is not none and wait.trigger.event.data.action == action_btn_stop }}'
                         sequence:
+                          - if:
+                              - condition: template
+                                value_template: '{{ enable_cancelled_notification }}'
+                            then:
+                              - variables:
+                                  cancelled_title: !input cancelled_notification_title
+                                  cancelled_message: !input cancelled_notification_message
+                              - if:
+                                  - condition: template
+                                    value_template: '{{ enable_webui_normal_notifications }}'
+                                then:
+                                  - service: persistent_notification.create
+                                    data:
+                                      notification_id: '{{ webui_notification_id }}'
+                                      title: '{{ cancelled_title }}'
+                                      message: '{{ cancelled_message }}'
+                              - repeat:
+                                  count: '{{ number_of_notify_services }}'
+                                  sequence:
+                                    - if:
+                                        - condition: template
+                                          value_template: '{{ wake_screen_notification }}'
+                                      then:
+                                        - service: '{{ notify_services_list[repeat.index-1] }}'
+                                          data:
+                                            message: command_screen_on
+                                    - service: '{{ notify_services_list[repeat.index-1] }}'
+                                      data:
+                                        title: '{{ cancelled_title }}'
+                                        message: '{{ cancelled_message }}'
+                                        data:
+                                          tag: '{{ notification_tag }}'
+                                          persistent: false
+                                          sticky: false
+                              - choose: []
+                                default: !input custom_action_cancelled_notification
                           - stop: "Alert cancelled by user"
 
                   # ── TIMEOUT → track it, continue loop ─────────────────────
@@ -1441,7 +1766,7 @@ action:
                   - service: input_text.set_value
                     entity_id: !input persistence_text
                     data:
-                      value: '{{ {"fired_at": trigger_fired_at, "count": repeat_count} | to_json }}'
+                      value: '{{ {"fired_at": trigger_fired_at, "count": repeat_count, "entity_id": persist_entity_id} | to_json }}'
               - if:
                   - condition: template
                     value_template: '{{ actions_list | length == 0 }}'
@@ -1471,25 +1796,44 @@ action:
         - condition: template
           value_template: '{{ repeat_notification and enable_final_notification and last_wait_timed_out }}'
       then:
+        - variables:
+            time_since_trigger: >
+              {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
+              {% if diff < 1 %}
+                just now
+              {% else %}
+                {% set h = diff // 3600 %}
+                {% set m = (diff % 3600) // 60 %}
+                {% set s = diff % 60 %}
+                {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %}ago
+              {% endif %}
+        - variables:
+            webui_mirror_final_title: !input final_notification_title
+            webui_mirror_final_message: !input final_notification_message
+        - if:
+            - condition: template
+              value_template: '{{ enable_webui_normal_notifications }}'
+          then:
+            - service: persistent_notification.create
+              data:
+                notification_id: '{{ webui_notification_id }}'
+                title: '{{ webui_mirror_final_title }}'
+                message: '{{ webui_mirror_final_message }}'
         - parallel:
             - repeat:
                 count: '{{ number_of_notify_services }}'
                 sequence:
                   - variables:
-                      time_since_trigger: >
-                        {% set diff = (as_timestamp(now()) - trigger_fired_at) | int %}
-                        {% if diff < 1 %}
-                          just now
-                        {% else %}
-                          {% set h = diff // 3600 %}
-                          {% set m = (diff % 3600) // 60 %}
-                          {% set s = diff % 60 %}
-                          {% if h > 0 %}{{ h }}h {% endif %}{% if m > 0 %}{{ m }}m {% endif %}{% if h == 0 and s > 0 %}{{ s }}s {% endif %}ago
-                        {% endif %}
-                  - variables:
                       final_title: !input final_notification_title
                   - variables:
                       final_message: !input final_notification_message
+                  - if:
+                      - condition: template
+                        value_template: '{{ wake_screen_notification }}'
+                    then:
+                      - service: '{{ notify_services_list[repeat.index-1] }}'
+                        data:
+                          message: command_screen_on
                   - service: '{{ notify_services_list[repeat.index-1] }}'
                     data:
                       message: '{{ final_message }}'
@@ -1550,18 +1894,62 @@ action:
                 - condition: template
                   value_template: '{{ wait.trigger is not none and wait.trigger.event.data.action == action_btn_stop }}'
               sequence:
+                - if:
+                    - condition: template
+                      value_template: '{{ enable_cancelled_notification }}'
+                  then:
+                    - variables:
+                        cancelled_title: !input cancelled_notification_title
+                        cancelled_message: !input cancelled_notification_message
+                    - if:
+                        - condition: template
+                          value_template: '{{ enable_webui_normal_notifications }}'
+                      then:
+                        - service: persistent_notification.create
+                          data:
+                            notification_id: '{{ webui_notification_id }}'
+                            title: '{{ cancelled_title }}'
+                            message: '{{ cancelled_message }}'
+                    - repeat:
+                        count: '{{ number_of_notify_services }}'
+                        sequence:
+                          - if:
+                              - condition: template
+                                value_template: '{{ wake_screen_notification }}'
+                            then:
+                              - service: '{{ notify_services_list[repeat.index-1] }}'
+                                data:
+                                  message: command_screen_on
+                          - service: '{{ notify_services_list[repeat.index-1] }}'
+                            data:
+                              title: '{{ cancelled_title }}'
+                              message: '{{ cancelled_message }}'
+                              data:
+                                tag: '{{ notification_tag }}'
+                                persistent: false
+                                sticky: false
+                    - choose: []
+                      default: !input custom_action_cancelled_notification
                 - stop: "Alert cancelled by user"
 
     # ── AUTO-CLEAR ────────────────────────────────────────────────────────────
     - if:
         - condition: template
           value_template: >
-            {{ notification_tag != '' and
+            {{ enable_auto_clear and
+               notification_tag != '' and
                (auto_clear_delay.hours | default(0) | int) +
                (auto_clear_delay.minutes | default(0) | int) +
                (auto_clear_delay.seconds | default(0) | int) > 0 }}
       then:
         - delay: !input auto_clear_delay
+        - if:
+            - condition: template
+              value_template: '{{ enable_webui_normal_notifications }}'
+          then:
+            - service: persistent_notification.dismiss
+              data:
+                notification_id: '{{ webui_notification_id }}'
         - repeat:
             count: '{{ number_of_notify_services }}'
             sequence:
