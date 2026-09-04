@@ -558,7 +558,7 @@ blueprint:
           default: false
           selector:
             boolean: {}
-
+            
         resolution_trigger:
           name: "Resolution Trigger"
           description: >
@@ -827,7 +827,7 @@ blueprint:
         android_sound:
           name: "Custom Sound file"
           description: >
-            The filename of the sound file imported into your Android device (e.g. 'custom_sound').
+            The filename of the sound file imported into your Android device (e.g. 'custom_sound'). 
             Do NOT include the extension (like .mp3). Sound must be placed in your device's Notification folder before use.
             Leave blank for the default notification tone.
           default: ''
@@ -837,7 +837,7 @@ blueprint:
         android_channel:
           name: "Notification Channel"
           description: >
-            Required for custom sounds on Android. If you change your custom sound later, you MUST change this channel name
+            Required for custom sounds on Android. If you change your custom sound later, you MUST change this channel name 
             (e.g., 'alert_channel_v2') to force Android to create a new channel and bind the new sound to it.
           default: 'alert_channel'
           selector:
@@ -846,7 +846,7 @@ blueprint:
         wake_screen_notification:
           name: "Wake Screen for Notifications"
           description: >
-            Note: May not work on all phones.
+            Note: May not work on all phones. 
             Sends a command to wake the screen. Good for Important messages. Does not apply to
             Persistent Web UI Notifications.
           default: false
@@ -877,14 +877,15 @@ blueprint:
         ios_sound:
           name: "Custom Sound file"
           description: >
-            The name of the sound file imported into Home Assistant Companion App on iOS
+            The name of the sound file imported into Home Assistant Companion App on iOS 
             (e.g., 'custom_sound.wav'). It must be added to your mobile app config or pre-packaged.
             Leave blank for the default notification tone.
           default: ''
           selector:
             text: {}
 
-mode: parallel
+mode: restart
+max_exceeded: silent
 
 trigger_variables:
   _alert_triggers: !input alert_trigger
