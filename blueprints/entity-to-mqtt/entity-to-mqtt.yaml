@@ -1,0 +1,71 @@
+blueprint:
+  name: Entity to MQTT
+  description: >-
+    Sends the state of an entity to a MQTT topic.
+    Runs when the entity changes and when Home Assistant starts.
+  domain: automation
+  source_url: https://github.com/laurentlbm/home-assistant-config/blob/main/blueprints/entity-to-mqtt/entity-to-mqtt.yaml
+  input:
+    entity:
+      name: Entity
+      description: Where the data comes from.
+      selector:
+        entity:
+    mqtt_topic:
+      name: MQTT topic
+      selector:
+        text: {}
+    settings:
+      name: Settings
+      icon: mdi:cog
+      collapsed: true
+      input:
+        payload:
+          name: MQTT Payload
+          description: Can use templates.
+          default: '{{ states(entity) }}'
+          selector:
+            text:
+              multiline: true
+        only_send_if_available:
+          name: Only send value when state is available
+          description: Will not send a message if the state is unavailable or unknown.
+          default: true
+          selector:
+            boolean:
+
+mode: queued
+max: 10
+max_exceeded: silent
+
+variables:
+  entity: !input entity
+  mqtt_topic: !input mqtt_topic
+  only_send_if_available: !input only_send_if_available
+
+triggers:
+  - trigger: state
+    entity_id: !input entity
+  - trigger: homeassistant
+    event: start
+
+conditions:
+  - condition: or
+    conditions:
+      - condition: template
+        value_template: "{{ not only_send_if_available }}"
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: !input entity
+            state:
+              - unknown
+              - unavailable
+
+actions:
+  - action: mqtt.publish
+    data:
+      topic: "{{ mqtt_topic }}"
+      qos: 0
+      retain: true
+      payload: !input payload
